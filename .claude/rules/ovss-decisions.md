@@ -71,6 +71,22 @@ closed questions or silently assume an undecided value.
   keys `POST_BLOCK 8`, `POST_TAU 0.1`. B's kernel gets no gradient but its averaging does (stage 1 ran B eval-only under
   no_grad). Config `configs/eva_vitl_336_tw_placementAB.yaml`, weights `checkpoints/TW_9c652ffa_epoch1.pt`. Verified on
   the PC against stage-1 code: A 3e-6, A+B 6e-7 max |diff|. Recipe identical to a7baae2.
+- **2026-11-29** TW run 8a16da5 finished: best = iteration 65000 (COCO-Stuff val 49.45; final 49.40). bf16
+  sliding-window eval of model_best with the A+B config (`MyRuns-OVSS/evals/05_*`): **ADE150 40.79** (TN 40.61,
+  authors 40.59).
+- **2026-12-01** Evals 06-09 (`MyRuns-OVSS/evals/06_*`-`09_*`, TN run a7baae2, ADE150): 88 % of final errors already wrong
+  in the cost volume, the head's own harm 2.6 % of pixels (class steps, small objects); guidance 4-5x above chance, window
+  cut irrelevant; perfect Swin attention +0.6; perfect groups as a vote on the scores +2.5 (head's input, 43.12) to +3.0
+  (head skipped, 43.64) on the 24 x 24 grid, +7.8 at pixel level; untrained borrowed groups (CLIP dense cosine) <= +0.17.
+- **2026-12-01** Branch `TN_HiT_grouping_CATSeg`: TN e6 + placement A (as a7baae2) plus a **HiT-style learned grouping of
+  the cost volume before the head** (`HiTGrouping` in `model.py`, arXiv 2611.22962). User's choices: input = CLIP dense +
+  block-8 tokens (`GROUP_FEATURES dense_b8`, detached: no gradient into CLIP), learned q/k (`GROUP_PROJ_DIM 256`), average
+  linkage merging while affinity >= `GROUP_THRESHOLD 0.5` (no compression loss: the grouping loss defines merges), HiT soft
+  weights `GROUP_TR 0.05`, learned per-cell gate (starts at 0.5), grouping loss = balanced BCE "same true class" on the
+  affinity (`GROUP_LOSS_TB 0.1`), **`GROUP_LOSS_WEIGHT 0.4`** (user's choice: grouping grad norm 19.8 vs head 7.9 at the
+  start; 0.4 equalises their share of the full-model clip at 0.01). Head stays on at inference; head-off is the second run.
+  Checked on the PC (scratch copy): 13.1 GB peak, 0.62 s per micro-step (= a7baae2), grouping loss reaches only q/k.
+  Config `configs/eva_vitl_336_tn_hit_grouping.yaml`, launch `scripts/exp_catseg_tn_hit_grouping.sh`. Recipe = a7baae2.
 - **Known upstream quirk (not fixed):** `CATSegPredictor.get_text_embeds` caches the text embeddings at the first
   eval and reuses them in every later in-training eval although the text encoder keeps training, so in-training
   COCO-Stuff numbers after the first eval (and the model_best pick) use stale text features. Final benchmarks
@@ -85,4 +101,4 @@ closed questions or silently assume an undecided value.
 | CLIP_MULTIPLIER | 0.01 | 0.01 | CLIP q/v LR = 2e-6 with BASE_LR 2e-4 |
 | EVAL_PERIOD | 5000 | 5000 | 16 COCO-Stuff evals; fp16 14.5 min each (fp32 28.5 min); bf16 from 2026-11-23 |
 | Final-eval weights | model_final | model_final | model_best is the alternative |
-| Our backbones in CAT-Seg | — | TN e6 + A (40.61 ADE150); TW e1 + A+B running | TN without placement A (EXIT_BLOCK 0) ablation not decided |
+| Our backbones in CAT-Seg | — | TN e6 + A (40.61 ADE150); TW e1 + A+B (40.79); TN e6 + A + HiT grouping (running) | TN without placement A (EXIT_BLOCK 0) ablation not decided |

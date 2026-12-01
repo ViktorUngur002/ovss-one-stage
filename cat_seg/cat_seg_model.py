@@ -15,6 +15,28 @@ from detectron2.utils.memory import _ignore_torch_cuda_oom
 
 from einops import rearrange
 
+def grid_labels(targets, n_cells, ignore_value, num_classes):
+    """True class of every cell of the CLIP grid, (B, n): the class covering most of the cell, ignore_value if real
+    classes cover less than half of it. targets (B, H, W) with ignore_value on unlabelled pixels."""
+    side = int(n_cells ** 0.5)
+    t = targets.clone()
+    t[t == ignore_value] = num_classes
+    frac = F.adaptive_avg_pool2d(F.one_hot(t, num_classes + 1).permute(0, 3, 1, 2).float(), side)[:, :num_classes]
+    lab = frac.argmax(1)
+    lab[frac.sum(1) < 0.5] = ignore_value
+    return lab.flatten(1)
+
+
+def grouping_loss(S, labels, threshold, tb, ignore_value):
+    """Balanced BCE on the learned affinity S (B, n, n): two cells of the same true class should merge (affinity above
+    the threshold), two cells of different classes should not; pairs with an unlabelled cell are skipped."""
+    valid = labels != ignore_value
+    pair = valid[:, :, None] & valid[:, None, :] & ~torch.eye(S.shape[1], dtype=torch.bool, device=S.device)
+    same = labels[:, :, None] == labels[:, None, :]
+    bce = F.binary_cross_entropy_with_logits((S.float() - threshold) / tb, same.float(), reduction="none")
+    terms = [bce[m].mean() for m in (pair & same, pair & ~same) if m.any()]
+    return sum(terms) / len(terms) if terms else S.sum() * 0
+
 @META_ARCH_REGISTRY.register()
 class CATSeg(nn.Module):
     @configurable
@@ -39,6 +61,10 @@ class CATSeg(nn.Module):
         exit_tau: float = 0.07,
         post_block: int = 0,
         post_tau: float = 0.1,
+        group_features: str = "",
+        group_threshold: float = 0.5,
+        group_loss_weight: float = 1.0,
+        group_loss_tb: float = 0.1,
     ):
         """
         Args:
@@ -70,6 +96,10 @@ class CATSeg(nn.Module):
         self.clip_name=clip_pretrained
         self.dense_kwargs = dict(mode=dense_mode, exit_block=exit_block, exit_tau=exit_tau,
                                  post_block=post_block, post_tau=post_tau)
+        self.group_features = group_features
+        self.group_threshold = group_threshold
+        self.group_loss_weight = group_loss_weight
+        self.group_loss_tb = group_loss_tb
         self.frozen_backbone(clip_finetune)
         for l in self.layer_indexes:
             if 'eva' in self.clip_name.lower():
@@ -102,13 +132,28 @@ class CATSeg(nn.Module):
             "exit_tau": cfg.MODEL.SEM_SEG_HEAD.EXIT_TAU,
             "post_block": cfg.MODEL.SEM_SEG_HEAD.POST_BLOCK,
             "post_tau": cfg.MODEL.SEM_SEG_HEAD.POST_TAU,
+            "group_features": cfg.MODEL.SEM_SEG_HEAD.GROUP_FEATURES,
+            "group_threshold": cfg.MODEL.SEM_SEG_HEAD.GROUP_THRESHOLD,
+            "group_loss_weight": cfg.MODEL.SEM_SEG_HEAD.GROUP_LOSS_WEIGHT,
+            "group_loss_tb": cfg.MODEL.SEM_SEG_HEAD.GROUP_LOSS_TB,
         }
 
     @property
     def device(self):
         return self.pixel_mean.device
     
-   
+
+    def grouping_features(self, image_features):
+        """(B, 576, D) features the grouping looks at, detached so that its loss never reaches CLIP: CLIP's dense
+        features, plus for "dense_b8" the patch tokens after block 8 (self.layers[0]); each part unit-length so that
+        neither dominates by size. None when grouping is off."""
+        if not self.group_features:
+            return None
+        assert 'eva' in self.clip_name.lower(), "grouping features are implemented for EVA-CLIP only"
+        parts = [image_features]
+        if self.group_features == "dense_b8":
+            parts.append(self.layers[0][:, 1:, :])
+        return torch.cat([F.normalize(p.float(), dim=-1) for p in parts], dim=-1).detach()
 
     def forward(self, batched_inputs):
         """
@@ -159,7 +204,7 @@ class CATSeg(nn.Module):
         res4 = self.upsample1(res4)
         res5 = self.upsample2(res5)
         features = {'res5': res5, 'res4': res4, 'res3': res3}
-        outputs = self.sem_seg_head(clip_features, features)
+        outputs = self.sem_seg_head(clip_features, features, group_feats=self.grouping_features(image_features))
         if self.training:
             targets = torch.stack([x["sem_seg"].to(self.device) for x in batched_inputs], dim=0)
             outputs = F.interpolate(outputs, size=(targets.shape[-2], targets.shape[-1]), mode="bilinear", align_corners=False)
@@ -171,6 +216,11 @@ class CATSeg(nn.Module):
             _targets[mask] = _onehot
             loss = F.binary_cross_entropy_with_logits(outputs, _targets)
             losses = {"loss_sem_seg" : loss}
+            if self.group_features and self.group_loss_weight > 0:
+                S = self.sem_seg_head.predictor.transformer.grouping.last_affinity
+                labels = grid_labels(targets, S.shape[1], self.sem_seg_head.ignore_value, num_classes)
+                losses["loss_group"] = self.group_loss_weight * grouping_loss(
+                    S, labels, self.group_threshold, self.group_loss_tb, self.sem_seg_head.ignore_value)
             return losses
         else:
             outputs = outputs.sigmoid()
@@ -215,7 +265,7 @@ class CATSeg(nn.Module):
         res4 = self.upsample1(res4)
         res5 = self.upsample2(res5)
         features = {'res5': res5, 'res4': res4, 'res3': res3,}
-        outputs = self.sem_seg_head(clip_features, features)
+        outputs = self.sem_seg_head(clip_features, features, group_feats=self.grouping_features(image_features))
         outputs = F.interpolate(outputs, size=kernel, mode="bilinear", align_corners=False)
         outputs = outputs.sigmoid()
         global_output = outputs[-1:]

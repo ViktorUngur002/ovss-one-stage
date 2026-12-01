@@ -554,6 +554,77 @@ class Up(nn.Module):
             x = torch.cat([x, guidance], dim=1)
         return self.conv(x)
 
+class HiTGrouping(nn.Module):
+    """HiT-style learned grouping on the cost grid (arXiv 2611.22962), applied to the cost volume before the head.
+    Grouping features -> learned q/k -> affinity S_ij = (q_i.k_j + q_j.k_i) / 2 of unit vectors -> average-linkage groups
+    (merge while the mean affinity is >= threshold, no gradient) -> HiT's soft weights A -> group scores read back and
+    mixed with each cell's own scores by a learned per-cell gate g that starts at 0.5."""
+
+    def __init__(self, in_dim, proj_dim=256, threshold=0.5, tr=0.05):
+        super().__init__()
+        self.q = nn.Linear(in_dim, proj_dim)
+        self.k = nn.Linear(in_dim, proj_dim)
+        self.gate = nn.Linear(in_dim, 1)
+        nn.init.zeros_(self.gate.weight)            # g = sigmoid(0) = 0.5 everywhere at the start
+        nn.init.zeros_(self.gate.bias)
+        self.threshold = threshold
+        self.tr = tr
+        self.last_affinity = None                   # kept for the grouping loss in cat_seg_model.py
+
+    def affinity(self, feats):
+        q = F.normalize(self.q(feats), dim=-1)
+        k = F.normalize(self.k(feats), dim=-1)
+        s = q @ k.transpose(1, 2)
+        return (s + s.transpose(1, 2)) / 2
+
+    @torch.no_grad()
+    def hard_groups(self, S):
+        """Average-linkage clustering of every image's affinity S (B, n, n). Returns (B, n) group ids: each cell gets the
+        index of the cell that represents its group. Two groups merge while their mean affinity is >= threshold."""
+        B, n, _ = S.shape
+        S = S.clone()
+        ar = torch.arange(n, device=S.device)
+        S[:, ar, ar] = float("-inf")
+        size = torch.ones(B, n, device=S.device)
+        lab = ar.repeat(B, 1)
+        b = torch.arange(B, device=S.device)
+        for _ in range(n - 1):
+            val, flat = S.view(B, -1).max(1)
+            go = val >= self.threshold
+            if not go.any():
+                break
+            bb, i, j = b[go], (flat // n)[go], (flat % n)[go]
+            si, sj = size[bb, i], size[bb, j]
+            new = (si[:, None] * S[bb, i] + sj[:, None] * S[bb, j]) / (si + sj)[:, None]
+            S[bb, i] = new
+            S[bb, :, i] = new
+            S[bb, i, i] = float("-inf")
+            S[bb, j] = float("-inf")
+            S[bb, :, j] = float("-inf")
+            size[bb, i] = si + sj
+            lab[bb] = torch.where(lab[bb] == j[:, None], i[:, None], lab[bb])
+        return lab
+
+    def forward(self, cost, feats):
+        """cost (B, P, T, H, W): cosine of every cell with every class; feats (B, H*W, in_dim): detached grouping
+        features. Returns the cost volume mixed with its group scores, same shape."""
+        B, P, T, H, W = cost.shape
+        n = H * W
+        with torch.autocast(device_type=cost.device.type, enabled=False):
+            feats = feats.float()
+            S = self.affinity(feats)                                              # (B, n, n)
+            self.last_affinity = S
+            M = F.one_hot(self.hard_groups(S), n).float()                         # (B, n, n): cell -> group column
+            size = M.sum(1)                                                       # (B, n) members, 0 = unused column
+            e = (S @ M) / size.clamp(min=1)[:, None]                              # mean affinity of cell i to group g
+            e = e.masked_fill(size[:, None] == 0, float("-inf"))
+            A = (e / self.tr).softmax(-1)                                         # readback weights, rows sum to 1
+            Pw = A / A.sum(1, keepdim=True).clamp(min=1e-6)                       # pooling weights, columns sum to 1
+            x = cost.float().flatten(3).permute(0, 3, 1, 2).reshape(B, n, P * T)  # (B, n, P*T)
+            r = A @ (Pw.transpose(1, 2) @ x)                                      # group scores at every cell
+            g = torch.sigmoid(self.gate(feats))                                   # (B, n, 1)
+            mixed = (1 - g) * x + g * r
+        return mixed.reshape(B, H, W, P, T).permute(0, 3, 4, 1, 2).to(cost.dtype)
 
 class Aggregator(nn.Module):
     def __init__(self, 
@@ -573,6 +644,10 @@ class Aggregator(nn.Module):
         attention_type='linear',
         prompt_channel=1,
         pad_len=256,
+        group_in_dim=0,
+        group_proj_dim=256,
+        group_threshold=0.5,
+        group_tr=0.05,
     ) -> None:
         """
         Cost Aggregation Model for CAT-Seg
@@ -635,6 +710,9 @@ class Aggregator(nn.Module):
 
         self.pad_len = pad_len
 
+        # HiT-style grouping of the cost volume before the first layer (0 = off, upstream)
+        self.grouping = HiTGrouping(group_in_dim, group_proj_dim, group_threshold, group_tr) if group_in_dim > 0 else None
+
     def feature_map(self, img_feats, text_feats):
         # concatenated feature volume for feature aggregation baselines
         img_feats = F.normalize(img_feats, dim=1) # B C H W
@@ -680,7 +758,7 @@ class Aggregator(nn.Module):
         corr_embed = rearrange(corr_embed, '(B T) () H W -> B T H W', B=B)
         return corr_embed
     
-    def forward(self, img_feats, text_feats, appearance_guidance):
+    def forward(self, img_feats, text_feats, appearance_guidance, group_feats=None):
         """
         Arguments:
             img_feats: (B, C, H, W)
@@ -700,6 +778,9 @@ class Aggregator(nn.Module):
             text_feats = th_text
             corr = torch.einsum('bchw, btpc -> bpthw', img_feats, th_text)
         #corr = self.feature_map(img_feats, text_feats)
+        if self.grouping is not None:
+            assert group_feats is not None, "GROUP_FEATURES is set but no grouping features were passed"
+            corr = self.grouping(corr, group_feats)
         corr_embed = self.corr_embed(corr)
 
         projected_guidance, projected_text_guidance, projected_decoder_guidance = None, None, [None, None]

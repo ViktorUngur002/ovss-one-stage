@@ -1,0 +1,14 @@
+# CAT-Seg on stage-1 TN (dd067b2b epoch 6, placement A, block 8, tau 0.07) exactly as eva_vitl_336_tn_placementA.yaml,
+# plus a HiT-style learned grouping of the cost volume before the head (arXiv 2611.22962): learned q/k on CLIP's dense
+# features + block-8 tokens (detached), average-linkage groups (merge while affinity >= 0.5), HiT soft pooling/readback,
+# learned per-cell gate (starts at 0.5), grouping loss = balanced BCE "same true class" on the affinity.
+# Use this same file for training and for scripts/exp_final_eval.sh.
+_BASE_: eva_vitl_336_tn_placementA.yaml
+MODEL:
+  SEM_SEG_HEAD:
+    GROUP_FEATURES: "dense_b8"
+    GROUP_PROJ_DIM: 256
+    GROUP_THRESHOLD: 0.5
+    GROUP_TR: 0.05
+    GROUP_LOSS_WEIGHT: 0.4
+    GROUP_LOSS_TB: 0.1

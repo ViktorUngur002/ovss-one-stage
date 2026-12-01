@@ -55,7 +55,7 @@ class CATSegHead(nn.Module):
             "clip_pretrained": cfg.MODEL.SEM_SEG_HEAD.CLIP_PRETRAINED,
         }
 
-    def forward(self, features, guidance_features, prompt=None, gt_cls=None):
+    def forward(self, features, guidance_features, prompt=None, gt_cls=None, group_feats=None):
         """
         Arguments:
             img_feats: (B, C, HW)
@@ -65,4 +65,4 @@ class CATSegHead(nn.Module):
             img_feat = rearrange(features, "b (h w) c->b c h w", h=self.feature_resolution[0], w=self.feature_resolution[1])
         else:
             img_feat = rearrange(features[:, 1:, :], "b (h w) c->b c h w", h=self.feature_resolution[0], w=self.feature_resolution[1])
-        return self.predictor(img_feat, guidance_features, prompt, gt_cls)
+        return self.predictor(img_feat, guidance_features, prompt, gt_cls, group_feats)

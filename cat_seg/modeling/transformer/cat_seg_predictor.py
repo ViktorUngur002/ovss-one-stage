@@ -47,6 +47,10 @@ class CATSegPredictor(nn.Module):
         feature_resolution: tuple,
         window_sizes: tuple,
         attention_type: str,
+        group_in_dim: int = 0,
+        group_proj_dim: int = 256,
+        group_threshold: float = 0.5,
+        group_tr: float = 0.05,
     ):
         """
         Args:
@@ -118,6 +122,10 @@ class CATSegPredictor(nn.Module):
             window_size=window_sizes,
             attention_type=attention_type,
             prompt_channel=len(prompt_templates),
+            group_in_dim=group_in_dim,
+            group_proj_dim=group_proj_dim,
+            group_threshold=group_threshold,
+            group_tr=group_tr,
             )
         self.transformer = transformer
         self.tokens = None
@@ -154,15 +162,23 @@ class CATSegPredictor(nn.Module):
         ret["window_sizes"] = cfg.MODEL.SEM_SEG_HEAD.WINDOW_SIZES
         ret["attention_type"] = cfg.MODEL.SEM_SEG_HEAD.ATTENTION_TYPE
 
+        # grouping input width: CLIP's dense features (= APPEARANCE_GUIDANCE_DIM), plus the block tokens for "dense_b8"
+        width = 768 if cfg.MODEL.SEM_SEG_HEAD.CLIP_PRETRAINED in ("ViT-B/16", "EVA02-CLIP-B-16") else 1024
+        dense = cfg.MODEL.SEM_SEG_HEAD.APPEARANCE_GUIDANCE_DIM
+        ret["group_in_dim"] = {"": 0, "dense": dense, "dense_b8": dense + width}[cfg.MODEL.SEM_SEG_HEAD.GROUP_FEATURES]
+        ret["group_proj_dim"] = cfg.MODEL.SEM_SEG_HEAD.GROUP_PROJ_DIM
+        ret["group_threshold"] = cfg.MODEL.SEM_SEG_HEAD.GROUP_THRESHOLD
+        ret["group_tr"] = cfg.MODEL.SEM_SEG_HEAD.GROUP_TR
+
         return ret
 
-    def forward(self, x, vis_guidance, prompt=None, gt_cls=None):
+    def forward(self, x, vis_guidance, prompt=None, gt_cls=None, group_feats=None):
         vis = [vis_guidance[k] for k in vis_guidance.keys()][::-1]
         text = self.class_texts if self.training else self.test_class_texts
         text = [text[c] for c in gt_cls] if gt_cls is not None else text
         text = self.get_text_embeds(text, self.prompt_templates, self.clip_model, prompt)
         text = text.repeat(x.shape[0], 1, 1, 1)
-        out = self.transformer(x, text, vis)
+        out = self.transformer(x, text, vis, group_feats)
         return out
 
     @torch.no_grad()

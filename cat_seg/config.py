@@ -102,6 +102,20 @@ def add_cat_seg_config(cfg):
     # weighted mean of the unit-length features, g = patch tokens after that block; the weights get no gradient (0 = upstream)
     cfg.MODEL.SEM_SEG_HEAD.POST_BLOCK = 0
     cfg.MODEL.SEM_SEG_HEAD.POST_TAU = 0.1
+
+    # HiT-style learned grouping on the cost volume before the head (arXiv 2611.22962). "" = off (upstream);
+    # "dense" = group on CLIP's final dense features, "dense_b8" = dense + the patch tokens after block 8 (layer_indexes[0])
+    cfg.MODEL.SEM_SEG_HEAD.GROUP_FEATURES = ""
+    # width of the learned query/key projections that give the affinity S_ij = (q_i.k_j + q_j.k_i) / 2
+    cfg.MODEL.SEM_SEG_HEAD.GROUP_PROJ_DIM = 256
+    # average linkage keeps merging two groups while their mean affinity is >= this (S is in [-1, 1])
+    cfg.MODEL.SEM_SEG_HEAD.GROUP_THRESHOLD = 0.5
+    # temperature of HiT's soft group weights A_ig = softmax_g(mean affinity of cell i to group g / GROUP_TR)
+    cfg.MODEL.SEM_SEG_HEAD.GROUP_TR = 0.05
+    # grouping loss: BCE on sigmoid((S_ij - GROUP_THRESHOLD) / GROUP_LOSS_TB), target = same true class; weight 0 = off
+    cfg.MODEL.SEM_SEG_HEAD.GROUP_LOSS_WEIGHT = 1.0
+    cfg.MODEL.SEM_SEG_HEAD.GROUP_LOSS_TB = 0.1
+
     cfg.TEST.SLIDING_WINDOW = False
     # autocast for every evaluation (eval-only and in-training): "" = fp32 as upstream, "fp16" or "bf16"
     # (no TF32 on AMD, fp32 inference is slow; fp16 gave the same ADE150 mIoU as fp32)
