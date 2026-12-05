@@ -558,16 +558,20 @@ class HiTGrouping(nn.Module):
     """HiT-style learned grouping on the cost grid (arXiv 2611.22962), applied to the cost volume before the head.
     Grouping features -> learned q/k -> affinity S_ij = (q_i.k_j + q_j.k_i) / 2 of unit vectors -> average-linkage groups
     (merge while the mean affinity is >= threshold, no gradient) -> HiT's soft weights A -> group scores read back and
-    mixed with each cell's own scores by a learned per-cell gate g that starts at 0.5."""
+    mixed with each cell's own scores by a learned per-cell gate g that starts at 0.5 (mix < 0), or by a fixed share
+    mix (0 <= mix <= 1, no gate). count > 0 cuts every input to exactly that many groups instead of using the threshold."""
 
-    def __init__(self, in_dim, proj_dim=256, threshold=0.5, tr=0.05):
+    def __init__(self, in_dim, proj_dim=256, threshold=0.5, tr=0.05, mix=-1.0, count=0):
         super().__init__()
         self.q = nn.Linear(in_dim, proj_dim)
         self.k = nn.Linear(in_dim, proj_dim)
-        self.gate = nn.Linear(in_dim, 1)
-        nn.init.zeros_(self.gate.weight)            # g = sigmoid(0) = 0.5 everywhere at the start
-        nn.init.zeros_(self.gate.bias)
+        self.mix = mix
+        if mix < 0:
+            self.gate = nn.Linear(in_dim, 1)
+            nn.init.zeros_(self.gate.weight)        # g = sigmoid(0) = 0.5 everywhere at the start
+            nn.init.zeros_(self.gate.bias)
         self.threshold = threshold
+        self.count = count
         self.tr = tr
         self.last_affinity = None                   # kept for the grouping loss in cat_seg_model.py
 
@@ -580,7 +584,8 @@ class HiTGrouping(nn.Module):
     @torch.no_grad()
     def hard_groups(self, S):
         """Average-linkage clustering of every image's affinity S (B, n, n). Returns (B, n) group ids: each cell gets the
-        index of the cell that represents its group. Two groups merge while their mean affinity is >= threshold."""
+        index of the cell that represents its group. Two groups merge while their mean affinity is >= threshold, or, with
+        count > 0, until exactly count groups are left in every input (the most similar pair merges first either way)."""
         B, n, _ = S.shape
         S = S.clone()
         ar = torch.arange(n, device=S.device)
@@ -588,12 +593,16 @@ class HiTGrouping(nn.Module):
         size = torch.ones(B, n, device=S.device)
         lab = ar.repeat(B, 1)
         b = torch.arange(B, device=S.device)
-        for _ in range(n - 1):
+        for _ in range(n - self.count if self.count > 0 else n - 1):
             val, flat = S.view(B, -1).max(1)
-            go = val >= self.threshold
-            if not go.any():
-                break
-            bb, i, j = b[go], (flat // n)[go], (flat % n)[go]
+            i, j = flat // n, flat % n
+            if self.count > 0:                      # fixed count: every input merges each round, no host sync
+                bb = b
+            else:
+                go = val >= self.threshold
+                if not go.any():
+                    break
+                bb, i, j = b[go], i[go], j[go]
             si, sj = size[bb, i], size[bb, j]
             new = (si[:, None] * S[bb, i] + sj[:, None] * S[bb, j]) / (si + sj)[:, None]
             S[bb, i] = new
@@ -622,7 +631,7 @@ class HiTGrouping(nn.Module):
             Pw = A / A.sum(1, keepdim=True).clamp(min=1e-6)                       # pooling weights, columns sum to 1
             x = cost.float().flatten(3).permute(0, 3, 1, 2).reshape(B, n, P * T)  # (B, n, P*T)
             r = A @ (Pw.transpose(1, 2) @ x)                                      # group scores at every cell
-            g = torch.sigmoid(self.gate(feats))                                   # (B, n, 1)
+            g = torch.sigmoid(self.gate(feats)) if self.mix < 0 else self.mix      # (B, n, 1) learned, or fixed
             mixed = (1 - g) * x + g * r
         return mixed.reshape(B, H, W, P, T).permute(0, 3, 4, 1, 2).to(cost.dtype)
 
@@ -648,6 +657,8 @@ class Aggregator(nn.Module):
         group_proj_dim=256,
         group_threshold=0.5,
         group_tr=0.05,
+        group_mix=-1.0,
+        group_count=0,
     ) -> None:
         """
         Cost Aggregation Model for CAT-Seg
@@ -711,7 +722,8 @@ class Aggregator(nn.Module):
         self.pad_len = pad_len
 
         # HiT-style grouping of the cost volume before the first layer (0 = off, upstream)
-        self.grouping = HiTGrouping(group_in_dim, group_proj_dim, group_threshold, group_tr) if group_in_dim > 0 else None
+        self.grouping = HiTGrouping(group_in_dim, group_proj_dim, group_threshold, group_tr, group_mix,
+                                    group_count) if group_in_dim > 0 else None
 
     def feature_map(self, img_feats, text_feats):
         # concatenated feature volume for feature aggregation baselines

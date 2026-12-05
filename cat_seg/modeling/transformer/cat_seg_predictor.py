@@ -51,6 +51,8 @@ class CATSegPredictor(nn.Module):
         group_proj_dim: int = 256,
         group_threshold: float = 0.5,
         group_tr: float = 0.05,
+        group_mix: float = -1.0,
+        group_count: int = 0,
     ):
         """
         Args:
@@ -126,6 +128,8 @@ class CATSegPredictor(nn.Module):
             group_proj_dim=group_proj_dim,
             group_threshold=group_threshold,
             group_tr=group_tr,
+            group_mix=group_mix,
+            group_count=group_count,
             )
         self.transformer = transformer
         self.tokens = None
@@ -169,6 +173,8 @@ class CATSegPredictor(nn.Module):
         ret["group_proj_dim"] = cfg.MODEL.SEM_SEG_HEAD.GROUP_PROJ_DIM
         ret["group_threshold"] = cfg.MODEL.SEM_SEG_HEAD.GROUP_THRESHOLD
         ret["group_tr"] = cfg.MODEL.SEM_SEG_HEAD.GROUP_TR
+        ret["group_mix"] = cfg.MODEL.SEM_SEG_HEAD.GROUP_MIX
+        ret["group_count"] = cfg.MODEL.SEM_SEG_HEAD.GROUP_COUNT
 
         return ret
 

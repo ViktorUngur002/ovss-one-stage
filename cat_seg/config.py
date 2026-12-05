@@ -115,6 +115,12 @@ def add_cat_seg_config(cfg):
     # grouping loss: BCE on sigmoid((S_ij - GROUP_THRESHOLD) / GROUP_LOSS_TB), target = same true class; weight 0 = off
     cfg.MODEL.SEM_SEG_HEAD.GROUP_LOSS_WEIGHT = 1.0
     cfg.MODEL.SEM_SEG_HEAD.GROUP_LOSS_TB = 0.1
+    # share of the group score in each cell's new cost: < 0 = learned per-cell gate starting at 0.5 (run 91d55e3);
+    # 0..1 = the same fixed share for every cell, no gate (eval 09's setting: perfect groups +2.5 at 0.5)
+    cfg.MODEL.SEM_SEG_HEAD.GROUP_MIX = -1.0
+    # > 0: cut every input to exactly this many groups instead of GROUP_THRESHOLD (a stable count while the affinity
+    # drifts in training; the loss still uses GROUP_THRESHOLD as its decision point). 0 = threshold cut
+    cfg.MODEL.SEM_SEG_HEAD.GROUP_COUNT = 0
 
     cfg.TEST.SLIDING_WINDOW = False
     # autocast for every evaluation (eval-only and in-training): "" = fp32 as upstream, "fp16" or "bf16"

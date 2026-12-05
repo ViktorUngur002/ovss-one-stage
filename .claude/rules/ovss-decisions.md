@@ -87,6 +87,18 @@ closed questions or silently assume an undecided value.
   start; 0.4 equalises their share of the full-model clip at 0.01). Head stays on at inference; head-off is the second run.
   Checked on the PC (scratch copy): 13.1 GB peak, 0.62 s per micro-step (= a7baae2), grouping loss reaches only q/k.
   Config `configs/eva_vitl_336_tn_hit_grouping.yaml`, launch `scripts/exp_catseg_tn_hit_grouping.sh`. Recipe = a7baae2.
+- **2026-12-05** HiT run 91d55e3 finished (`MyRuns-OVSS/evals/10_*`-`16_*`): ADE150 bf16 **40.71** model_best (70k) /
+  **40.79** model_final (TN 40.61, TW 40.79); in-training COCO-Stuff best 50.22 (TN 49.67). The learned affinity is good
+  (ADE AUC 0.94 vs CLIP cosine 0.86, purer at every group count; no MLP/contrastive variant beat it offline, eval 14), but
+  the threshold-0.5 cut gave ~6-7 coarse groups per input (88.8 % pure on ADE, ~71 % on COCO-Stuff) and the learned gate
+  closed during training (0.50 -> 0.26 by 10k, 0.22 at 80k, 46 % of cells < 0.2). Test-time cuts cannot recover it:
+  threshold 0.6 -> 40.69, oracle groups -> 40.89 (eval 16; eval 09's fixed half/half mix: oracle +2.5).
+- **2026-12-05** Same branch, run 2 (user's choice): as 91d55e3 but **`GROUP_MIX 0.5`** (fixed half own + half group score,
+  no gate; a learnable gate, delayed or floored, would judge the groups on COCO-Stuff where they are weakest) and
+  **`GROUP_COUNT 50`** (every input cut to exactly 50 groups; ADE inputs have ~53 true regions; stable while the affinity
+  drifts, unlike a fixed threshold). New keys default to run-1 behaviour (mix -1 = gate, count 0 = threshold); run 1's
+  config gives identical predictions with the new code. Checked on the PC: 0.81 s per micro-step (= run 1), 14.7 GB.
+  Config `configs/eva_vitl_336_tn_hit_grouping_fixedmix.yaml`, launch `scripts/exp_catseg_tn_hit_grouping_fixedmix.sh`.
 - **Known upstream quirk (not fixed):** `CATSegPredictor.get_text_embeds` caches the text embeddings at the first
   eval and reuses them in every later in-training eval although the text encoder keeps training, so in-training
   COCO-Stuff numbers after the first eval (and the model_best pick) use stale text features. Final benchmarks
@@ -101,4 +113,4 @@ closed questions or silently assume an undecided value.
 | CLIP_MULTIPLIER | 0.01 | 0.01 | CLIP q/v LR = 2e-6 with BASE_LR 2e-4 |
 | EVAL_PERIOD | 5000 | 5000 | 16 COCO-Stuff evals; fp16 14.5 min each (fp32 28.5 min); bf16 from 2026-11-23 |
 | Final-eval weights | model_final | model_final | model_best is the alternative |
-| Our backbones in CAT-Seg | — | TN e6 + A (40.61 ADE150); TW e1 + A+B (40.79); TN e6 + A + HiT grouping (running) | TN without placement A (EXIT_BLOCK 0) ablation not decided |
+| Our backbones in CAT-Seg | — | TN e6 + A (40.61 ADE150); TW e1 + A+B (40.79); TN e6 + A + HiT grouping (40.71 / 40.79); run 2 fixed mix + 50 groups (running) | TN without placement A (EXIT_BLOCK 0) ablation not decided |

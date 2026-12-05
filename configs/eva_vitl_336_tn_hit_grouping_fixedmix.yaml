@@ -1,0 +1,15 @@
+# Run 2 of the HiT grouping (branch TN_HiT_grouping_CATSeg). Everything as eva_vitl_336_tn_hit_grouping.yaml (TN e6 +
+# placement A, learned q/k affinity on CLIP dense + block-8 tokens, grouping loss BCE weight 0.4), except the two parts
+# that failed in run 91d55e3 (evals 10-16):
+#   GROUP_MIX 0.5    fixed half own score + half group score for every cell, no learned gate (run 1's gate closed during
+#                    training: mean 0.22, 46 % of cells near 0, so even perfect groups gave only +0.18; eval 09's fixed
+#                    half/half mix gave +2.5 with perfect groups)
+#   GROUP_COUNT 50   every input cut to exactly 50 groups instead of a threshold of 0.5 (run 1: ~6-7 coarse groups,
+#                    ~71 % pure on COCO-Stuff, 88.8 % on ADE; the learned affinity reaches 94-96 % at 32-64 groups on ADE;
+#                    ADE inputs have ~53 true regions)
+# Use this same file for training and for scripts/exp_final_eval.sh.
+_BASE_: eva_vitl_336_tn_hit_grouping.yaml
+MODEL:
+  SEM_SEG_HEAD:
+    GROUP_MIX: 0.5
+    GROUP_COUNT: 50
