@@ -121,6 +121,12 @@ def add_cat_seg_config(cfg):
     # > 0: cut every input to exactly this many groups instead of GROUP_THRESHOLD (a stable count while the affinity
     # drifts in training; the loss still uses GROUP_THRESHOLD as its decision point). 0 = threshold cut
     cfg.MODEL.SEM_SEG_HEAD.GROUP_COUNT = 0
+    # frozen DINOv3 ViT-L/16 patch features of each CLIP input enlarged to 768 x 768 (48 x 48 tokens, 8 px of a 384 crop),
+    # added through zero-initialised 1x1 convs (so training starts exactly as upstream) to the aggregation's appearance
+    # guidance (pooled to 24 x 24) and to the upsampling decoder's two guidance maps (48 x 48, 96 x 96).
+    # Value = path to the DINOv3 weights; "" = off (upstream). DINO_CODE_DIR = clone of facebookresearch/dinov3
+    cfg.MODEL.SEM_SEG_HEAD.DINO_GUIDANCE = ""
+    cfg.MODEL.SEM_SEG_HEAD.DINO_CODE_DIR = "/home/viktor/MasterDisertatie/Code/dinov3"
 
     cfg.TEST.SLIDING_WINDOW = False
     # autocast for every evaluation (eval-only and in-training): "" = fp32 as upstream, "fp16" or "bf16"

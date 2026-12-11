@@ -1,0 +1,11 @@
+# CAT-Seg on stage-1 TN e6 + placement A (as a7baae2) plus frozen DINOv3 ViT-L/16 guidance (branch TN_DINOv3_guidance_CATSeg).
+# Each CLIP input view (384 crop, ImageNet-normalised) is enlarged to 768 x 768 and passed through the frozen DINOv3 ViT-L/16
+# (LVD-1689M); its 48 x 48 x 1024 patch features enter the head through zero-initialised 1x1 convs, added to the
+# aggregation's appearance guidance (pooled to 24 x 24) and to the decoder's two guidance maps (48 x 48, 96 x 96). Zero init
+# = training starts exactly as a7baae2. DINOv3 is not trained and not saved in the checkpoints (rebuilt from the path).
+# Short run (scratch, 2026-12-09/10): COCO-Stuff 46.79 @5k / 48.26 @10k (TN 46.31 / 47.29), ADE150 37.60 @5k / 38.31 @10k
+# (TN 36.71 @5k). Use this same file for training and for scripts/exp_final_eval.sh.
+_BASE_: eva_vitl_336_tn_placementA.yaml
+MODEL:
+  SEM_SEG_HEAD:
+    DINO_GUIDANCE: "/home/viktor/MasterDisertatie/checkpoints/dinov3/dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth"

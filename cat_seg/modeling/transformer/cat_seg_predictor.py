@@ -53,6 +53,7 @@ class CATSegPredictor(nn.Module):
         group_tr: float = 0.05,
         group_mix: float = -1.0,
         group_count: int = 0,
+        dino_guidance_dim: int = 0,
     ):
         """
         Args:
@@ -130,6 +131,7 @@ class CATSegPredictor(nn.Module):
             group_tr=group_tr,
             group_mix=group_mix,
             group_count=group_count,
+            dino_guidance_dim=dino_guidance_dim,
             )
         self.transformer = transformer
         self.tokens = None
@@ -175,6 +177,7 @@ class CATSegPredictor(nn.Module):
         ret["group_tr"] = cfg.MODEL.SEM_SEG_HEAD.GROUP_TR
         ret["group_mix"] = cfg.MODEL.SEM_SEG_HEAD.GROUP_MIX
         ret["group_count"] = cfg.MODEL.SEM_SEG_HEAD.GROUP_COUNT
+        ret["dino_guidance_dim"] = 1024 if cfg.MODEL.SEM_SEG_HEAD.DINO_GUIDANCE else 0
 
         return ret
 

@@ -1,6 +1,7 @@
 # Copyright (c) Facebook, Inc. and its affiliates.
 from typing import Tuple
 
+import sys
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -65,6 +66,8 @@ class CATSeg(nn.Module):
         group_threshold: float = 0.5,
         group_loss_weight: float = 1.0,
         group_loss_tb: float = 0.1,
+        dino_guidance: str = "",
+        dino_code_dir: str = "",
     ):
         """
         Args:
@@ -100,6 +103,14 @@ class CATSeg(nn.Module):
         self.group_threshold = group_threshold
         self.group_loss_weight = group_loss_weight
         self.group_loss_tb = group_loss_tb
+        self.dino = None
+        if dino_guidance:
+            sys.path.insert(0, dino_code_dir)
+            from dinov3.hub.backbones import dinov3_vitl16
+            dino = dinov3_vitl16(pretrained=True, weights=dino_guidance).eval()
+            for p in dino.parameters():
+                p.requires_grad = False
+            object.__setattr__(self, "dino", dino)      # plain attribute: not trained, not in the checkpoints
         self.frozen_backbone(clip_finetune)
         for l in self.layer_indexes:
             if 'eva' in self.clip_name.lower():
@@ -136,7 +147,22 @@ class CATSeg(nn.Module):
             "group_threshold": cfg.MODEL.SEM_SEG_HEAD.GROUP_THRESHOLD,
             "group_loss_weight": cfg.MODEL.SEM_SEG_HEAD.GROUP_LOSS_WEIGHT,
             "group_loss_tb": cfg.MODEL.SEM_SEG_HEAD.GROUP_LOSS_TB,
+            "dino_guidance": cfg.MODEL.SEM_SEG_HEAD.DINO_GUIDANCE,
+            "dino_code_dir": cfg.MODEL.SEM_SEG_HEAD.DINO_CODE_DIR,
         }
+
+    def dino_guidance(self, images, features):
+        """images (B, 3, h, w) normalised with pixel_mean / pixel_std (ImageNet), the view CLIP sees -> DINOv3 patch features
+        of that view squashed to 768 x 768, (B, 1024, 48, 48), put first in features so the predictor's reversed guidance
+        list ends with it. No gradient. Nothing changes when DINO_GUIDANCE is off."""
+        if self.dino is None:
+            return features
+        if next(self.dino.parameters()).device != images.device:
+            self.dino.to(images.device)
+        with torch.no_grad():
+            x = F.interpolate(images.float(), size=(768, 768), mode="bilinear", align_corners=False)
+            f = self.dino.forward_features(x)["x_norm_patchtokens"]
+        return {"dino": rearrange(f, "B (H W) C -> B C H W", H=48).float(), **features}
 
     @property
     def device(self):
@@ -204,6 +230,9 @@ class CATSeg(nn.Module):
         res4 = self.upsample1(res4)
         res5 = self.upsample2(res5)
         features = {'res5': res5, 'res4': res4, 'res3': res3}
+        if self.dino is not None:
+            dino_in = ImageList.from_tensors([(x - self.pixel_mean) / self.pixel_std for x in images], self.size_divisibility)
+            features = self.dino_guidance(dino_in.tensor, features)
         outputs = self.sem_seg_head(clip_features, features, group_feats=self.grouping_features(image_features))
         if self.training:
             targets = torch.stack([x["sem_seg"].to(self.device) for x in batched_inputs], dim=0)
@@ -264,7 +293,7 @@ class CATSeg(nn.Module):
             res5 = rearrange(self.layers[1][1:, :, :], "(H W) B C -> B C H W", H=24)
         res4 = self.upsample1(res4)
         res5 = self.upsample2(res5)
-        features = {'res5': res5, 'res4': res4, 'res3': res3,}
+        features = self.dino_guidance(images, {'res5': res5, 'res4': res4, 'res3': res3,})
         outputs = self.sem_seg_head(clip_features, features, group_feats=self.grouping_features(image_features))
         outputs = F.interpolate(outputs, size=kernel, mode="bilinear", align_corners=False)
         outputs = outputs.sigmoid()

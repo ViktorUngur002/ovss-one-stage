@@ -99,6 +99,20 @@ closed questions or silently assume an undecided value.
   drifts, unlike a fixed threshold). New keys default to run-1 behaviour (mix -1 = gate, count 0 = threshold); run 1's
   config gives identical predictions with the new code. Checked on the PC: 0.81 s per micro-step (= run 1), 14.7 GB.
   Config `configs/eva_vitl_336_tn_hit_grouping_fixedmix.yaml`, launch `scripts/exp_catseg_tn_hit_grouping_fixedmix.sh`.
+- **2026-12-08** HiT run 2 ce138b2 finished: model_best (75k, COCO-Stuff 50.17) ADE150 bf16 **40.65** (seen 50.05 / unseen
+  34.72; TN 40.61). The grouping line is closed: training-free DINOv3 pixel groups (eval 23) +0.10, learned DINOv3 / V-JEPA 2.1
+  "gluer" (eval 25) <= +0.02; perfect groups need exact borders (oracle on the 8 px grid 44.90 vs pixel 48.36, eval 24).
+- **2026-12-10** Eval 37: 89.6 % of TN's final ADE150 errors are also wrong in the authors' DeCLIP CAT-Seg (two DeCLIP runs:
+  92.6 %); DeCLIP's final errors are 89.1 % already in its cost volume (TN 88.4 %). The leftover errors are shared (EVA-CLIP +
+  CAT-Seg recipe, mostly unseen classes), not caused by stage 1. Short runs (5k, scratch code, `scratch/short_runs`):
+  softmax CE 46.29, aux cost loss 45.51, 1 head layer 46.43, SAM guidance 46.37, TN e1 A 45.88 / A+B 46.28 vs TN 46.31.
+- **2026-12-11** Branch `TN_DINOv3_guidance_CATSeg` (from ce138b2, grouping off): TN e6 + placement A as a7baae2 plus **frozen
+  DINOv3 ViT-L/16 (LVD-1689M) guidance**: each CLIP input view at 768 x 768 -> 48 x 48 x 1024 patch tokens, added through
+  zero-initialised 1x1 convs to the appearance guidance (pooled to 24 x 24) and the decoder's two guidance maps. New keys
+  `DINO_GUIDANCE` (weights path, "" = off) and `DINO_CODE_DIR`; DINOv3 not trained, not in the checkpoints. Exactly the
+  short run "dinoguid": COCO-Stuff 46.79 @5k / 48.26 @10k (TN 46.31 / 47.29, HiT run 1 46.32 / 47.62), ADE150 37.60 @5k /
+  38.31 @10k (TN 36.71 @5k). Full run with the a7baae2 recipe (user's choice); 2.86 s/step, 15.3 GB, ~70 h. Config
+  `configs/eva_vitl_336_tn_dinov3_guidance.yaml`, launch `scripts/exp_catseg_tn_dinov3_guidance.sh`.
 - **Known upstream quirk (not fixed):** `CATSegPredictor.get_text_embeds` caches the text embeddings at the first
   eval and reuses them in every later in-training eval although the text encoder keeps training, so in-training
   COCO-Stuff numbers after the first eval (and the model_best pick) use stale text features. Final benchmarks
@@ -113,4 +127,4 @@ closed questions or silently assume an undecided value.
 | CLIP_MULTIPLIER | 0.01 | 0.01 | CLIP q/v LR = 2e-6 with BASE_LR 2e-4 |
 | EVAL_PERIOD | 5000 | 5000 | 16 COCO-Stuff evals; fp16 14.5 min each (fp32 28.5 min); bf16 from 2026-11-23 |
 | Final-eval weights | model_final | model_final | model_best is the alternative |
-| Our backbones in CAT-Seg | — | TN e6 + A (40.61 ADE150); TW e1 + A+B (40.79); TN e6 + A + HiT grouping (40.71 / 40.79); run 2 fixed mix + 50 groups (running) | TN without placement A (EXIT_BLOCK 0) ablation not decided |
+| Our backbones in CAT-Seg | — | TN e6 + A (40.61 ADE150); TW e1 + A+B (40.79); TN e6 + A + HiT grouping (40.71 / 40.79); run 2 fixed mix + 50 groups (40.65); TN e6 + A + DINOv3 guidance (running) | TN without placement A (EXIT_BLOCK 0) ablation not decided |

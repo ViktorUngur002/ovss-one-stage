@@ -659,6 +659,7 @@ class Aggregator(nn.Module):
         group_tr=0.05,
         group_mix=-1.0,
         group_count=0,
+        dino_guidance_dim=0,
     ) -> None:
         """
         Cost Aggregation Model for CAT-Seg
@@ -718,6 +719,17 @@ class Aggregator(nn.Module):
         self.decoder1 = Up(hidden_dim, decoder_dims[0], decoder_guidance_proj_dims[0])
         self.decoder2 = Up(decoder_dims[0], decoder_dims[1], decoder_guidance_proj_dims[1])
         self.head = nn.Conv2d(decoder_dims[1], 1, kernel_size=3, stride=1, padding=1)
+
+        # DINOv3 high-resolution guidance added to the decoder guidance; zero-init so training starts as upstream (0 = off)
+        self.dino_projection = nn.ModuleList([
+            nn.Conv2d(dino_guidance_dim, dp, kernel_size=1) for dp in decoder_guidance_proj_dims
+        ]) if dino_guidance_dim > 0 else None
+        self.dino_swin_projection = nn.Conv2d(dino_guidance_dim, appearance_guidance_proj_dim, kernel_size=1) \
+            if dino_guidance_dim > 0 and appearance_guidance_dim > 0 else None
+        if self.dino_projection is not None:
+            for conv in list(self.dino_projection) + ([self.dino_swin_projection] if self.dino_swin_projection is not None else []):
+                nn.init.zeros_(conv.weight)
+                nn.init.zeros_(conv.bias)
 
         self.pad_len = pad_len
 
@@ -800,6 +812,13 @@ class Aggregator(nn.Module):
             projected_guidance = self.guidance_projection(appearance_guidance[0])
         if self.decoder_guidance_projection is not None:
             projected_decoder_guidance = [proj(g) for proj, g in zip(self.decoder_guidance_projection, appearance_guidance[1:])]
+        if self.dino_projection is not None:
+            d = appearance_guidance[3]
+            if self.dino_swin_projection is not None:
+                projected_guidance = projected_guidance + self.dino_swin_projection(
+                    F.adaptive_avg_pool2d(d, projected_guidance.shape[-2:]))
+            projected_decoder_guidance = [g + proj(F.interpolate(d, size=g.shape[-2:], mode="bilinear", align_corners=False))
+                                          for proj, g in zip(self.dino_projection, projected_decoder_guidance)]
 
         if self.text_guidance_projection is not None:
             text_feats = text_feats.mean(dim=-2)
