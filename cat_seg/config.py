@@ -127,8 +127,13 @@ def add_cat_seg_config(cfg):
     # Value = path to the DINOv3 weights; "" = off (upstream). DINO_CODE_DIR = clone of facebookresearch/dinov3
     cfg.MODEL.SEM_SEG_HEAD.DINO_GUIDANCE = ""
     cfg.MODEL.SEM_SEG_HEAD.DINO_CODE_DIR = "/home/viktor/MasterDisertatie/Code/dinov3"
+    # Empty sizes keep every class. Sampling is restricted to training.
+    cfg.MODEL.SEM_SEG_HEAD.VOCAB_SIZES = []
+    cfg.MODEL.SEM_SEG_HEAD.REGION_CURRICULUM = False
 
     cfg.TEST.SLIDING_WINDOW = False
+    # Only used by the paired final evaluator. Empty path disables it.
+    cfg.TEST.CROP_RERANK_CLIP = ""
     # autocast for every evaluation (eval-only and in-training): "" = fp32 as upstream, "fp16" or "bf16"
     # (no TF32 on AMD, fp32 inference is slow; fp16 gave the same ADE150 mIoU as fp32)
     cfg.TEST.AMP_DTYPE = ""

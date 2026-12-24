@@ -86,7 +86,10 @@ def log_final_results(cfg, model, results):
         if "mIoU" in metrics:
             try:
                 from .attach_final_eval import attach
-                run_id, _ = attach(tracker.git["branch"], tracker.git["commit"], {name: metrics["mIoU"]})
+                scores = {name: metrics["mIoU"]}
+                if "crop_mIoU" in metrics:
+                    scores[name + "_crop"] = metrics["crop_mIoU"]
+                run_id, _ = attach(tracker.git["branch"], tracker.git["commit"], scores)
                 logging.info("[exp] %s mIoU %.2f attached to training run %s", name, metrics["mIoU"], run_id)
             except Exception as exc:
                 logging.warning("[exp] could not attach %s to the training run: %s", name, exc)

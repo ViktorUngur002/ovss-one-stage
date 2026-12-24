@@ -295,6 +295,8 @@ class Tracker:
         for key in ("mIoU", "mACC", "pACC", "fwIoU"):
             if key in metrics:
                 self.run.summary[f"final_{key}/{dataset}"] = metrics[key]
+        if "crop_mIoU" in metrics:
+            self.run.summary[f"final_mIoU/{dataset}_crop"] = metrics["crop_mIoU"]
         self.state.setdefault("final_eval", {})[dataset] = _jsonable(metrics)
         self._persist()
 

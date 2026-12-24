@@ -135,6 +135,7 @@ class CATSegPredictor(nn.Module):
             )
         self.transformer = transformer
         self.tokens = None
+        self.token_key = None
         self.cache = None
 
     @classmethod
@@ -184,8 +185,7 @@ class CATSegPredictor(nn.Module):
     def forward(self, x, vis_guidance, prompt=None, gt_cls=None, group_feats=None):
         vis = [vis_guidance[k] for k in vis_guidance.keys()][::-1]
         text = self.class_texts if self.training else self.test_class_texts
-        text = [text[c] for c in gt_cls] if gt_cls is not None else text
-        text = self.get_text_embeds(text, self.prompt_templates, self.clip_model, prompt)
+        text = self.get_text_embeds(text, self.prompt_templates, self.clip_model, prompt, gt_cls)
         text = text.repeat(x.shape[0], 1, 1, 1)
         out = self.transformer(x, text, vis, group_feats)
         return out
@@ -216,8 +216,19 @@ class CATSegPredictor(nn.Module):
         zeroshot_weights = torch.stack(zeroshot_weights, dim=1).cuda()
         return zeroshot_weights
     
-    def get_text_embeds(self, classnames, templates, clip_model, prompt=None):
-        if self.cache is not None and not self.training:
+    def train(self, mode=True):
+        # Token IDs are static. Embeddings expire whenever the encoder resumes training.
+        if mode:
+            self.cache = None
+        return super().train(mode)
+
+    def get_text_embeds(self, classnames, templates, clip_model, prompt=None, ids=None):
+        key = (tuple(classnames), tuple(templates))
+        if self.token_key != key:
+            self.tokens = self.cache = None
+            self.token_key = key
+        cacheable = not self.training and prompt is None and ids is None
+        if cacheable and self.cache is not None:
             return self.cache
         
         if self.tokens is None or prompt is not None:
@@ -239,13 +250,15 @@ class CATSegPredictor(nn.Module):
         elif self.tokens is not None and prompt is None:
             tokens = self.tokens
 
+        if ids is not None:
+            tokens = tokens.index_select(0, torch.as_tensor(ids, device=tokens.device, dtype=torch.long))
         class_embeddings = clip_model.encode_text(tokens, prompt)
         class_embeddings = class_embeddings / class_embeddings.norm(dim=-1, keepdim=True)
         
         
         class_embeddings = class_embeddings.unsqueeze(1)
         
-        if not self.training:
+        if cacheable:
             self.cache = class_embeddings
             
         return class_embeddings

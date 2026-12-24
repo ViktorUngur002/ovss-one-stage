@@ -144,8 +144,30 @@ class Trainer(DefaultTrainer):
         elif cfg.SOLVER.AMP.ENABLED:
             self._trainer.precision = precision
 
+    def state_dict(self):
+        state = super().state_dict()
+        if hasattr(self.model, "vocab_rng"):
+            state["vocab_rng"] = self.model.vocab_rng.get_state()
+        return state
+
+    def load_state_dict(self, state):
+        super().load_state_dict(state)
+        if "vocab_rng" in state and hasattr(self.model, "vocab_rng"):
+            self.model.vocab_rng.set_state(state["vocab_rng"].cpu())
+
     @classmethod
     def test(cls, cfg, model, evaluators=None):
+        if cfg.TEST.CROP_RERANK_CLIP:
+            from cat_seg.modeling.crop_rerank import PairedEvaluator
+            if evaluators is not None or len(cfg.DATASETS.TEST) != 1 or not cfg.TEST.SLIDING_WINDOW:
+                raise ValueError("Crop reranking requires a single sliding-window evaluation")
+            name = cfg.DATASETS.TEST[0]
+            evaluators = [PairedEvaluator(
+                cls.build_evaluator(cfg, name),
+                cls.build_evaluator(cfg, name, os.path.join(cfg.OUTPUT_DIR, "reranked")),
+                cfg.TEST.CROP_RERANK_CLIP, model.sem_seg_head.predictor.test_class_texts,
+                model.clip_pixel_mean, model.clip_pixel_std,
+            )]
         # TEST.AMP_DTYPE applies to the in-training evals as well as to --eval-only
         amp_dtype = {"fp16": torch.float16, "bf16": torch.bfloat16}.get(cfg.TEST.AMP_DTYPE)
         with torch.autocast("cuda", dtype=amp_dtype or torch.float16, enabled=amp_dtype is not None):

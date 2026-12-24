@@ -12,9 +12,12 @@ from detectron2.modeling import META_ARCH_REGISTRY, build_backbone, build_sem_se
 from detectron2.modeling.backbone import Backbone
 from detectron2.modeling.postprocessing import sem_seg_postprocess
 from detectron2.structures import ImageList
+from detectron2.utils.events import get_event_storage
 from detectron2.utils.memory import _ignore_torch_cuda_oom
 
 from einops import rearrange
+from .modeling.vocabulary import sample_vocabulary, segmentation_bce
+from .modeling.region_weight import region_weights
 
 def grid_labels(targets, n_cells, ignore_value, num_classes):
     """True class of every cell of the CLIP grid, (B, n): the class covering most of the cell, ignore_value if real
@@ -68,6 +71,9 @@ class CATSeg(nn.Module):
         group_loss_tb: float = 0.1,
         dino_guidance: str = "",
         dino_code_dir: str = "",
+        vocab_sizes=(),
+        vocab_seed=0,
+        region_curriculum=False,
     ):
         """
         Args:
@@ -100,6 +106,15 @@ class CATSeg(nn.Module):
         self.dense_kwargs = dict(mode=dense_mode, exit_block=exit_block, exit_tau=exit_tau,
                                  post_block=post_block, post_tau=post_tau)
         self.group_features = group_features
+        self.vocab_sizes = tuple(vocab_sizes)
+        self.region_curriculum = region_curriculum
+        if self.vocab_sizes:
+            if group_features:
+                raise ValueError("Vocabulary sampling is incompatible with HiT loss")
+            if not all(0 < k <= sem_seg_head.num_classes for k in self.vocab_sizes):
+                raise ValueError("Invalid training vocabulary sizes")
+            # Independent of initialization, data sampling and visual augmentations.
+            self.vocab_rng = torch.Generator().manual_seed(vocab_seed)
         self.group_threshold = group_threshold
         self.group_loss_weight = group_loss_weight
         self.group_loss_tb = group_loss_tb
@@ -149,6 +164,9 @@ class CATSeg(nn.Module):
             "group_loss_tb": cfg.MODEL.SEM_SEG_HEAD.GROUP_LOSS_TB,
             "dino_guidance": cfg.MODEL.SEM_SEG_HEAD.DINO_GUIDANCE,
             "dino_code_dir": cfg.MODEL.SEM_SEG_HEAD.DINO_CODE_DIR,
+            "vocab_sizes": cfg.MODEL.SEM_SEG_HEAD.VOCAB_SIZES,
+            "region_curriculum": cfg.MODEL.SEM_SEG_HEAD.REGION_CURRICULUM,
+            "vocab_seed": cfg.SEED if cfg.SEED >= 0 else torch.initial_seed(),
         }
 
     def dino_guidance(self, images, features):
@@ -233,17 +251,32 @@ class CATSeg(nn.Module):
         if self.dino is not None:
             dino_in = ImageList.from_tensors([(x - self.pixel_mean) / self.pixel_std for x in images], self.size_divisibility)
             features = self.dino_guidance(dino_in.tensor, features)
-        outputs = self.sem_seg_head(clip_features, features, group_feats=self.grouping_features(image_features))
+        ids = weights = None
         if self.training:
-            targets = torch.stack([x["sem_seg"].to(self.device) for x in batched_inputs], dim=0)
+            targets = torch.stack([x["sem_seg"] for x in batched_inputs])
+            # Compute component areas on the augmented crop before remapping the classes.
+            pixel_weights = None
+            if self.region_curriculum:
+                step = get_event_storage().iter
+                pixel_weights = region_weights(targets, self.sem_seg_head.ignore_value, step)
+            if self.vocab_sizes:
+                ids, targets, weights = sample_vocabulary(
+                    targets.cpu(), self.sem_seg_head.num_classes, self.sem_seg_head.ignore_value,
+                    self.vocab_sizes, self.vocab_rng,
+                )
+                ids, weights = ids.to(self.device), weights.to(self.device)
+            if pixel_weights is not None:
+                # [B,H,W,1] times [K] preserves both region and negative-sampling weights.
+                pixel_weights = pixel_weights.to(self.device)
+                weights = pixel_weights if weights is None else pixel_weights * weights
+            targets = targets.to(self.device)
+        outputs = self.sem_seg_head(clip_features, features, gt_cls=ids,
+                                    group_feats=self.grouping_features(image_features))
+        if self.training:
             outputs = F.interpolate(outputs, size=(targets.shape[-2], targets.shape[-1]), mode="bilinear", align_corners=False)
             num_classes = outputs.shape[1]
-            mask = targets != self.sem_seg_head.ignore_value
-            outputs = outputs.permute(0,2,3,1)
-            _targets = torch.zeros(outputs.shape, device=self.device)
-            _onehot = F.one_hot(targets[mask], num_classes=num_classes).float()
-            _targets[mask] = _onehot
-            loss = F.binary_cross_entropy_with_logits(outputs, _targets)
+            loss = segmentation_bce(outputs, targets, self.sem_seg_head.ignore_value,
+                                    self.sem_seg_head.num_classes, weights)
             losses = {"loss_sem_seg" : loss}
             if self.group_features and self.group_loss_weight > 0:
                 S = self.sem_seg_head.predictor.transformer.grouping.last_affinity
